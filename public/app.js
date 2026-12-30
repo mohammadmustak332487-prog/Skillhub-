@@ -136,3 +136,33 @@ async function editCourse(id,title,description){const t=prompt("Course title",ti
 async function toggleCourse(id,is_active){try{await api("/admin/courses/"+id,{method:"PATCH",body:JSON.stringify({is_active})});await adminDashboard()}catch(e){alert(e.message)}}
 document.addEventListener("submit",async e=>{const f=e.target;if(f.id==="addCourse"){e.preventDefault();const msg=$("courseMsg");try{await api("/admin/courses",{method:"POST",body:JSON.stringify({title:$("newTitle").value,description:$("newDesc").value})});msg.textContent="Course added.";await adminDashboard()}catch(err){msg.textContent=err.message}}if(f.id==="studentMessageForm"){e.preventDefault();try{await api("/student/messages",{method:"POST",body:JSON.stringify({body:$("studentMessageText").value})});$("studentMessageText").value="";$("studentMessageStatus").textContent="Sent.";loadStudentMessages()}catch(err){$("studentMessageStatus").textContent=err.message}}if(f.id==="geminiForm"){e.preventDefault();sendGeminiMessage()}});
 if(token&&role)openDashboard().catch(()=>logout());
+function renderMessages(messages, containerId) {
+  const el = document.getElementById(containerId);
+  if (!el) return;
+
+  if (!Array.isArray(messages) || messages.length === 0) {
+    el.innerHTML = '<p class="muted">No messages yet. Start a conversation.</p>';
+    return;
+  }
+
+  el.innerHTML = messages.map(m => {
+    const mine = m.sender_role === "student";
+
+    return `
+      <div class="resource" style="
+        margin:10px 0;
+        padding:12px;
+        border-radius:12px;
+        text-align:${mine ? "right" : "left"};
+      ">
+        <div style="font-size:12px;opacity:.7;margin-bottom:5px">
+          ${mine ? "You" : "Admin"}
+        </div>
+        <div>${esc(m.body)}</div>
+        <small style="opacity:.6">
+          ${new Date(m.created_at).toLocaleString()}
+        </small>
+      </div>
+    `;
+  }).join("");
+}
