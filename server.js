@@ -271,45 +271,171 @@ app.post("/api/student/tests/:id/submit",auth,activeStudent,studentOnly,async(re
   res.json({ok:true,result:data});
 });
 
-// Gemini AI Assistant - available only to authenticated, active students.
-app.post("/api/student/ai-chat",auth,activeStudent,studentOnly,async(req,res) => {
+
+// Gemini AI Assistant with automatic retry and optional fallback model
+
+async function callGeminiModel(model, apiKey, contents) {
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
+
+  let lastError = null;
+
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      const response = await fetch(url, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "x-goog-api-key": apiKey
+        },
+        body: JSON.stringify({
+          systemInstruction: {
+            parts: [{
+              text: "You are SkillHub's educational AI assistant. Help students understand academic topics safely and honestly. Explain clearly, step by step, using the language the student uses (Hindi or English). Support electronics, programming, mathematics and general study. Encourage learning. Never request passwords, API keys, home addresses or private information. If unsure, say so."
+            }]
+          },
+          contents,
+          generationConfig: {
+            temperature: 0.6,
+            maxOutputTokens: 2048
+          }
+        }),
+        signal: AbortSignal.timeout(30000)
+      });
+
+      const result = await response.json().catch(() => ({}));
+
+      if (response.ok) {
+        const answer = (result.candidates?.[0]?.content?.parts || [])
+          .map(part => part.text || "")
+          .join("")
+          .trim();
+
+        if (answer) return { answer };
+        lastError = "Gemini returned an empty response.";
+      } else {
+        const status = response.status;
+        const message = result?.error?.message || "Unknown Gemini error";
+
+        console.error(`Gemini ${model} error:`, status, message);
+
+        lastError = message;
+
+        // Retry temporary server overload errors.
+        if (![500, 502, 503, 504].includes(status)) {
+          return { error: message, status };
+        }
+      }
+    } catch (error) {
+      lastError = error.message || "Gemini request failed.";
+      console.error(`Gemini ${model} request failed:`, lastError);
+    }
+
+    if (attempt < 2) {
+      await new Promise(resolve =>
+        setTimeout(resolve, 1000 * Math.pow(2, attempt))
+      );
+    }
+  }
+
+  return { error: lastError || "Gemini unavailable.", status: 503 };
+}
+
+app.post("/api/student/ai-chat", auth, activeStudent, studentOnly, async (req, res) => {
   try {
     const apiKey = process.env.GEMINI_API_KEY;
-    const model = String(process.env.GEMINI_MODEL || "gemini-3.8-flash").trim();
-    if (!apiKey) return fail(res,503,"Gemini AI is not configured yet. Please contact the administrator.");
-    if (!/^[a-zA-Z0-9._-]{1,100}$/.test(model)) return fail(res,500,"Gemini model configuration is invalid.");
+    const primaryModel = String(
+      process.env.GEMINI_MODEL || "gemini-3.8-flash"
+    ).trim();
+
+    const fallbackModel = String(
+      process.env.GEMINI_FALLBACK_MODEL || ""
+    ).trim();
+
+    if (!apiKey) {
+      return fail(res, 503, "Gemini API key is not configured.");
+    }
+
+    const validModel = model =>
+      /^[a-zA-Z0-9._-]{1,100}$/.test(model);
+
+    if (!validModel(primaryModel)) {
+      return fail(res, 500, "Invalid Gemini model configuration.");
+    }
 
     const message = String(req.body?.message || "").trim();
-    const rawHistory = Array.isArray(req.body?.history) ? req.body.history : [];
-    if (!message || message.length > 4000) return fail(res,400,"Message must be between 1 and 4000 characters.");
+
+    if (!message || message.length > 4000) {
+      return fail(res, 400, "Message must be between 1 and 4000 characters.");
+    }
+
+    const rawHistory = Array.isArray(req.body?.history)
+      ? req.body.history
+      : [];
 
     const history = rawHistory.slice(-10)
-      .filter(item => item && ["user","model"].includes(item.role) && typeof item.text === "string")
-      .map(item => ({ role:item.role, parts:[{text:item.text.slice(0,4000)}] }));
-    // Gemini conversation history must start with a user turn.
-    while (history.length && history[0].role !== "user") history.shift();
-    history.push({role:"user",parts:[{text:message}]});
+      .filter(item =>
+        item &&
+        ["user", "model"].includes(item.role) &&
+        typeof item.text === "string"
+      )
+      .map(item => ({
+        role: item.role,
+        parts: [{ text: item.text.slice(0, 4000) }]
+      }));
 
-    const response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,{
-      method:"POST",
-      headers:{"Content-Type":"application/json","x-goog-api-key":apiKey},
-      body:JSON.stringify({
-        systemInstruction:{parts:[{text:"You are SkillHub's educational AI assistant. Help students understand academic topics safely and honestly. Explain clearly, step by step, using the language the student uses (Hindi or English). Support electronics, programming, mathematics and general study. Encourage learning rather than simply doing graded work for the student. Do not request passwords, API keys, home addresses, phone numbers, or other private information. If unsure, say so."}]},
-        contents:history,
-        generationConfig:{temperature:0.6,maxOutputTokens:2048}
-      })
-    });
-    const result = await response.json().catch(()=>({}));
-    if (!response.ok) {
-      console.error("Gemini API error:",response.status,result?.error?.message || "Unknown provider error");
-      return fail(res,502,"Gemini could not answer right now. Please try again in a moment.");
+    while (history.length && history[0].role !== "user") {
+      history.shift();
     }
-    const answer = (result.candidates?.[0]?.content?.parts || []).map(part=>part.text || "").join("").trim();
-    if (!answer) return fail(res,502,"Gemini returned an empty response. Please try another question.");
-    res.json({ok:true,answer});
-  } catch(error) {
-    console.error("Gemini chat error:",error?.message || error);
-    fail(res,500,"AI Assistant is temporarily unavailable. Please try again.");
+
+    history.push({
+      role: "user",
+      parts: [{ text: message }]
+    });
+
+    // Try the primary model with automatic retries.
+    let result = await callGeminiModel(
+      primaryModel,
+      apiKey,
+      history
+    );
+
+    // If primary model fails, try the configured fallback model.
+    if (
+      !result.answer &&
+      fallbackModel &&
+      validModel(fallbackModel) &&
+      fallbackModel !== primaryModel
+    ) {
+      console.log("Trying Gemini fallback model:", fallbackModel);
+
+      result = await callGeminiModel(
+        fallbackModel,
+        apiKey,
+        history
+      );
+    }
+
+    if (!result.answer) {
+      return fail(
+        res,
+        503,
+        "Gemini is temporarily busy. Please try again shortly."
+      );
+    }
+
+    res.json({
+      ok: true,
+      answer: result.answer
+    });
+
+  } catch (error) {
+    console.error("Gemini AI route error:", error);
+
+    return fail(
+      res,
+      500,
+      "AI Assistant is temporarily unavailable."
+    );
   }
 });
 
