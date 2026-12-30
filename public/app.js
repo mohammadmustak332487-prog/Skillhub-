@@ -206,6 +206,29 @@ async function showStudentMessages(){
  await loadStudentMessages();
 }
 
+function renderMessages(messages, containerId){
+  const el = document.getElementById(containerId);
+  if(!el) return;
+
+  if(!Array.isArray(messages) || messages.length === 0){
+    el.innerHTML = '<p class="muted">No messages yet. Start a conversation.</p>';
+    return;
+  }
+
+  el.innerHTML = messages.map(m => {
+    const mine = m.sender_role === "student";
+    return `
+      <div class="resource-row" style="margin:10px 0;text-align:${mine?"right":"left"}">
+        <b>${mine?"You":"Admin"}</b>
+        <p>${esc(m.body)}</p>
+        <small class="muted">${m.created_at ? new Date(m.created_at).toLocaleString() : ""}</small>
+      </div>
+    `;
+  }).join("");
+
+  el.scrollTop = el.scrollHeight;
+}
+
 async function loadStudentMessages(){
  try{
   const d=await api("/student/messages");
