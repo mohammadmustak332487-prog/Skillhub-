@@ -1,15 +1,15 @@
 
 let token=localStorage.getItem("sh_token")||"", role=localStorage.getItem("sh_role")||"", authMode="student", currentCourse=null, activeAdminChatStudent="";
 
-const ABOUT_URL="https://mohammadmustak332487-prog.github.io/Skillhub-/about.html";
-const CONTACT_URL="https://mohammadmustak332487-prog.github.io/Skillhub-/contact.html";
+const ABOUT_URL = "https://mohammadmustak332487-prog.github.io/Skillhub-/about.html";
+const CONTACT_URL = "https://mohammadmustak332487-prog.github.io/Skillhub-/contact.html";
 
-function openAboutPage(){
-  window.location.href=ABOUT_URL;
+function openAboutPage() {
+  window.location.href = ABOUT_URL;
 }
 
-function openContactPage(){
-  window.location.href=CONTACT_URL;
+function openContactPage() {
+  window.location.href = CONTACT_URL;
 }
 const $=id=>document.getElementById(id);
 const esc=s=>String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
